@@ -21,6 +21,9 @@
 #include "ipa_reg.h"
 #include "ipa_table.h"
 
+/* First uC descriptor RAM word the vendor driver leaves on IPA v5.5+ */
+#define IPA_UC_DESC_MAGIC	0xabcdef01
+
 /* "Canary" value placed between memory regions to detect overflow */
 #define IPA_MEM_CANARY_VAL		cpu_to_le32(0xdeadbeef)
 
@@ -84,6 +87,14 @@ int ipa_mem_setup(struct ipa *ipa)
 	u32 offset;
 	u16 size;
 	u32 val;
+
+	/* The modem only starts the microcontroller properly if the first
+	 * word of its descriptor RAM is initialized.
+	 */
+	mem = ipa_mem_find(ipa, IPA_MEM_UC_EVENT_RING);
+	if (mem)
+		iowrite32(ipa->version >= IPA_VERSION_5_5 ? IPA_UC_DESC_MAGIC : 0,
+			  ipa->mem_virt + ipa->mem_offset + mem->offset);
 
 	/* Get a transaction to define the header memory region and to zero
 	 * the processing context and modem memory regions.
