@@ -64,6 +64,12 @@ properties:
   '#size-cells':
     const: 0
 
+  '#cooling-cells':
+    const: 2
+    description:
+      The firmware's fast charging current, for firmware that implements it.
+      Each state lowers the current a step.
+
   orientation-gpios:
     description: Array of input gpios for the Type-C connector orientation indication.
       The GPIO indication is used to detect the orientation of the Type-C connector.
