@@ -324,6 +324,114 @@
 	};
 
 	thermal-zones {
+		batt-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX1_THM_100K_PU(1, 7)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		batt2-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX3_GPIO_100K_PU(1, 7)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		board-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX5_THM_100K_PU(0, 1)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		cam-flash-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX2_THM_100K_PU(0, 1)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		chg-btb-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX2_GPIO_100K_PU(1, 7)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		flash-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX1_GPIO_100K_PU(0, 1)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		pa1-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX4_THM_100K_PU(0, 1)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		pa2-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX6_THM_100K_PU(0, 1)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		qtm-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX2_GPIO_100K_PU(0, 1)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
 		skin-thermal {
 			polling-delay-passive = <1000>;
 			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX1_THM_100K_PU(0, 1)>;
@@ -359,6 +467,54 @@
 					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
 							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
 							 <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+
+		usb-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX4_THM_100K_PU(1, 7)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		wlan-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX3_THM_100K_PU(0, 1)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		wls-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX4_GPIO_100K_PU(1, 7)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
+				};
+			};
+		};
+
+		xo-thermal {
+			thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX1_THM_100K_PU(0, 0)>;
+
+			trips {
+				trip-point0 {
+					temperature = <125000>;
+					hysteresis = <1000>;
+					type = "passive";
 				};
 			};
 		};
@@ -1452,6 +1608,7 @@
 		label = "cam_flash_therm";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 
 	channel@146 {
@@ -1459,6 +1616,7 @@
 		label = "wlan_therm";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 
 	channel@147 {
@@ -1466,6 +1624,7 @@
 		label = "pa_therm_1";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 
 	channel@148 {
@@ -1473,6 +1632,7 @@
 		label = "board_therm";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 
 	channel@149 {
@@ -1480,6 +1640,7 @@
 		label = "pa_therm_2";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 
 	channel@14a {
@@ -1487,6 +1648,7 @@
 		label = "flash_therm";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 
 	channel@14b {
@@ -1494,6 +1656,7 @@
 		label = "qtm_therm";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 
 	channel@2744 {
@@ -1501,6 +1664,7 @@
 		label = "batt_therm";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 
 	channel@2747 {
@@ -1508,6 +1672,7 @@
 		label = "usb_therm";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 
 	channel@274b {
@@ -1515,6 +1680,7 @@
 		label = "svooc_mos_btb_therm";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 
 	channel@274c {
@@ -1522,6 +1688,7 @@
 		label = "batt_therm_2";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 
 	channel@274d {
@@ -1529,6 +1696,7 @@
 		label = "wls_therm";
 		qcom,ratiometric;
 		qcom,hw-settle-time = <200>;
+		qcom,adc-tm;
 	};
 };
 
