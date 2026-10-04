@@ -16,6 +16,7 @@
 #include <linux/property.h>
 #include <linux/soc/qcom/pdr.h>
 #include <linux/soc/qcom/pmic_glink.h>
+#include <linux/thermal.h>
 #include <linux/math.h>
 #include <linux/units.h>
 
@@ -113,11 +114,18 @@ enum qcom_battmgr_variant {
 #define OPLUS_USB_INPUT_CURR_LIMIT	5
 #define OPLUS_USB_OTG_AP_ENABLE		12
 #define OPLUS_USB_OTG_SWITCH		13
+#define OPLUS_USB_VOOC_STATUS		10
+#define OPLUS_USB_VOOCPHY_ENABLE	11
 #define OPLUS_USB_CID_STATUS		16
 #define OPLUS_USB_OTG_VBUS_ENABLE	19
 #define OPLUS_USB_OTG_BOOST_CURRENT	59
 #define OPLUS_CHG_EN			70
 #define OPLUS_SET_PDO			71
+#define OPLUS_SET_COOL_DOWN		74
+#define OPLUS_SET_MATCH_TEMP		75
+#define OPLUS_UI_SOC			91
+#define OPLUS_AP_FASTCHG_ALLOW		92
+#define OPLUS_SET_VOOC_CURVE_NUM	93
 
 #define OPLUS_USB_TYPE_APPLE_BRICK_ID	9
 #define OPLUS_USB_TYPE_SVOOC		13
@@ -125,6 +133,15 @@ enum qcom_battmgr_variant {
 #define NOTIF_OPLUS_OTG_ENABLE		0x50
 #define NOTIF_OPLUS_OTG_DISABLE		0x51
 #define NOTIF_OPLUS_CID_DETECT		0x53
+#define NOTIF_OPLUS_VOOC_STATUS		0x48
+
+#define OPLUS_VOOC_PRESENT		1
+#define OPLUS_VOOC_ONGOING		2
+#define OPLUS_VOOC_MAX_SOC		90
+/* VBUS only stays this high once the firmware has fallen back to the buck */
+#define OPLUS_VOOC_STALL_UV		10000000
+#define OPLUS_VOOC_RETRY_MS		30000
+#define OPLUS_VOOC_MAX_FAILURES		3
 
 #define OPLUS_GAUGE_READ		0x10000
 #define OPLUS_GAUGE_WORDS		128
@@ -395,6 +412,12 @@ struct qcom_battmgr {
 	unsigned int otg_redetects;
 	bool charger_configured;
 	u32 oplus_value;
+
+	struct work_struct vooc_work;
+	bool vooc_enabled;
+	unsigned int vooc_failures;
+	unsigned long vooc_retry;
+	unsigned long vooc_limit;
 	unsigned long gauge_time;
 
 	/*
@@ -1352,6 +1375,9 @@ static void qcom_battmgr_oplus_notification(struct qcom_battmgr *battmgr,
 		mod_delayed_work(system_dfl_long_wq, &battmgr->cid_work,
 				 msecs_to_jiffies(OPLUS_CID_GRACE_MS));
 		break;
+	case NOTIF_OPLUS_VOOC_STATUS:
+		queue_work(system_dfl_long_wq, &battmgr->vooc_work);
+		break;
 	default:
 		power_supply_changed(battmgr->usb_psy);
 		power_supply_changed(battmgr->bat_psy);
@@ -1876,6 +1902,171 @@ static void qcom_battmgr_oplus_setup_charger(struct qcom_battmgr *battmgr)
 
 }
 
+/* SVOOC current levels, fastest first; level 22 is the stock maximum */
+static const struct {
+	u8 level;
+	u16 ma;
+} qcom_battmgr_oplus_vooc_limits[] = {
+	{ 22, 11000 }, { 14, 7000 }, { 9, 5000 }, { 7, 4000 }, { 5, 3000 },
+};
+
+/* Battery soc range << 4 | temperature range, as the stock driver computes it */
+static unsigned int qcom_battmgr_oplus_vooc_curve(unsigned int soc, int temp)
+{
+	static const unsigned int socs[] = { 20, 35, 55, 75, 85 };
+	static const int temps[] = { 50, 120, 160, 210, 350, 440 };
+	unsigned int i, soc_range = 0, temp_range = 0;
+
+	for (i = 0; i < ARRAY_SIZE(socs); i++)
+		soc_range += soc > socs[i];
+	for (i = 0; i < ARRAY_SIZE(temps); i++)
+		temp_range += temp >= temps[i];
+
+	return soc_range << 4 | temp_range;
+}
+
+static void qcom_battmgr_oplus_vooc_set_limit(struct qcom_battmgr *battmgr)
+{
+	unsigned long i = battmgr->vooc_limit;
+
+	qcom_battmgr_oplus_set(battmgr, OPLUS_SET_COOL_DOWN,
+			       qcom_battmgr_oplus_vooc_limits[i].level |
+			       qcom_battmgr_oplus_vooc_limits[i].ma << 16);
+}
+
+static void qcom_battmgr_oplus_vooc_start(struct qcom_battmgr *battmgr)
+{
+	unsigned int soc;
+	int temp;
+
+	if (qcom_battmgr_oplus_update_gauge(battmgr))
+		return;
+
+	soc = battmgr->status.percent;
+	temp = (int)battmgr->status.temperature;
+	if (soc >= OPLUS_VOOC_MAX_SOC)
+		return;
+
+	qcom_battmgr_oplus_set(battmgr, OPLUS_SET_MATCH_TEMP, temp);
+	qcom_battmgr_oplus_set(battmgr, OPLUS_UI_SOC, soc);
+	qcom_battmgr_oplus_set(battmgr, OPLUS_SET_VOOC_CURVE_NUM,
+			       qcom_battmgr_oplus_vooc_curve(soc, temp));
+	qcom_battmgr_oplus_vooc_set_limit(battmgr);
+	qcom_battmgr_oplus_set(battmgr, OPLUS_USB_VOOCPHY_ENABLE, 1);
+	battmgr->vooc_enabled = true;
+}
+
+static void qcom_battmgr_oplus_vooc_stop(struct qcom_battmgr *battmgr)
+{
+	qcom_battmgr_oplus_set(battmgr, OPLUS_USB_VOOCPHY_ENABLE, 0);
+	battmgr->vooc_enabled = false;
+	battmgr->vooc_failures++;
+	battmgr->vooc_retry = jiffies + msecs_to_jiffies(OPLUS_VOOC_RETRY_MS);
+}
+
+/* Called every OPLUS_CID_IDLE_POLL_MS while a charger is attached */
+static void qcom_battmgr_oplus_vooc_poll(struct qcom_battmgr *battmgr)
+{
+	int ret;
+
+	if (battmgr->vooc_enabled) {
+		/* Without it the firmware drops to the buck after about a minute */
+		qcom_battmgr_oplus_vooc_set_limit(battmgr);
+
+		/* That fallback is silent, and lasts until the session restarts */
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+						    USB_VOLT_NOW, 0);
+		if (!ret && battmgr->usb.voltage_now > OPLUS_VOOC_STALL_UV)
+			qcom_battmgr_oplus_vooc_stop(battmgr);
+		return;
+	}
+
+	if (battmgr->vooc_failures >= OPLUS_VOOC_MAX_FAILURES ||
+	    time_before(jiffies, battmgr->vooc_retry))
+		return;
+
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+					    USB_ADAP_TYPE, 0);
+	if (ret)
+		return;
+
+	/* The firmware sometimes detects a VOOC adapter as one of the others */
+	switch (battmgr->usb.usb_type) {
+	case POWER_SUPPLY_USB_TYPE_DCP:
+	case POWER_SUPPLY_USB_TYPE_ACA:
+	case POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID:
+		qcom_battmgr_oplus_vooc_start(battmgr);
+		break;
+	default:
+		break;
+	}
+}
+
+static void qcom_battmgr_oplus_vooc_work(struct work_struct *work)
+{
+	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, vooc_work);
+	unsigned int event;
+
+	mutex_lock(&battmgr->lock);
+
+	if (!battmgr->vooc_enabled ||
+	    qcom_battmgr_request_property(battmgr, OPLUS_PROPERTY_GET,
+					  OPLUS_USB_VOOC_STATUS, 0))
+		goto out_unlock;
+
+	event = battmgr->oplus_value & 0xff;
+	if (event == OPLUS_VOOC_PRESENT)
+		qcom_battmgr_oplus_set(battmgr, OPLUS_AP_FASTCHG_ALLOW, 1);
+	else if (event == OPLUS_VOOC_ONGOING)
+		battmgr->vooc_failures = 0;
+	else if (event)
+		qcom_battmgr_oplus_vooc_stop(battmgr);
+
+out_unlock:
+	mutex_unlock(&battmgr->lock);
+}
+
+static int qcom_battmgr_oplus_vooc_get_max_state(struct thermal_cooling_device *cdev,
+						 unsigned long *state)
+{
+	*state = ARRAY_SIZE(qcom_battmgr_oplus_vooc_limits) - 1;
+
+	return 0;
+}
+
+static int qcom_battmgr_oplus_vooc_get_cur_state(struct thermal_cooling_device *cdev,
+						 unsigned long *state)
+{
+	struct qcom_battmgr *battmgr = cdev->devdata;
+
+	*state = battmgr->vooc_limit;
+
+	return 0;
+}
+
+static int qcom_battmgr_oplus_vooc_set_cur_state(struct thermal_cooling_device *cdev,
+						 unsigned long state)
+{
+	struct qcom_battmgr *battmgr = cdev->devdata;
+
+	if (state >= ARRAY_SIZE(qcom_battmgr_oplus_vooc_limits))
+		return -EINVAL;
+
+	mutex_lock(&battmgr->lock);
+	battmgr->vooc_limit = state;
+	if (battmgr->vooc_enabled)
+		qcom_battmgr_oplus_vooc_set_limit(battmgr);
+	mutex_unlock(&battmgr->lock);
+
+	return 0;
+}
+
+static const struct thermal_cooling_device_ops qcom_battmgr_oplus_vooc_cooling_ops = {
+	.get_max_state = qcom_battmgr_oplus_vooc_get_max_state,
+	.get_cur_state = qcom_battmgr_oplus_vooc_get_cur_state,
+	.set_cur_state = qcom_battmgr_oplus_vooc_set_cur_state,
+};
+
 /*
  * The firmware leaves the OTG boost to the host: enabling it before
  * NOTIF_OPLUS_OTG_ENABLE wedges the port controller until reboot.
@@ -1916,6 +2107,15 @@ static void qcom_battmgr_oplus_cid_work(struct work_struct *work)
 			qcom_battmgr_oplus_set(battmgr, OPLUS_USB_OTG_VBUS_ENABLE, 0);
 			qcom_battmgr_oplus_set(battmgr, OPLUS_USB_OTG_SWITCH, 0);
 			battmgr->otg_released = true;
+		}
+
+		if (battmgr->usb.online && battmgr->charger_configured) {
+			qcom_battmgr_oplus_vooc_poll(battmgr);
+		} else if (!battmgr->usb.online) {
+			if (battmgr->vooc_enabled)
+				qcom_battmgr_oplus_vooc_stop(battmgr);
+			battmgr->vooc_failures = 0;
+			battmgr->vooc_retry = jiffies;
 		}
 
 		setup_charger = battmgr->usb.online && !battmgr->charger_configured;
@@ -2035,6 +2235,7 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 	mutex_init(&battmgr->lock);
 	init_completion(&battmgr->ack);
+	battmgr->vooc_retry = jiffies;
 
 	match = of_match_device(qcom_battmgr_of_variants, dev->parent);
 	if (match)
@@ -2106,6 +2307,20 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 					   qcom_battmgr_oplus_cid_work);
 	if (ret)
 		return ret;
+
+	ret = devm_work_autocancel(dev, &battmgr->vooc_work, qcom_battmgr_oplus_vooc_work);
+	if (ret)
+		return ret;
+
+	if (battmgr->variant == QCOM_BATTMGR_OPLUS) {
+		struct thermal_cooling_device *cdev;
+
+		cdev = devm_thermal_of_cooling_device_register(dev, 0, "fast-charge", battmgr,
+						&qcom_battmgr_oplus_vooc_cooling_ops);
+		if (IS_ERR(cdev))
+			dev_warn(dev, "failed to register the fast charge cooling device: %pe\n",
+				 cdev);
+	}
 
 	battmgr->client = devm_pmic_glink_client_alloc(dev, PMIC_GLINK_OWNER_BATTMGR,
 						       qcom_battmgr_callback,
