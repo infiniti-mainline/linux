@@ -204,7 +204,8 @@ static int ath12k_thermal_setup_radio(struct ath12k_base *ab, int i)
 	int ret;
 
 	ar = ab->pdevs[i].ar;
-	if (!ar)
+	/* The devices belong to the wiphy and outlive firmware restarts */
+	if (!ar || ar->thermal.cdev)
 		return 0;
 
 	ar->thermal.cdev =
