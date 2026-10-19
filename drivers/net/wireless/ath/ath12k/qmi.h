@@ -30,6 +30,7 @@
 #define QMI_WLFW_REQUEST_MEM_IND_V01		0x0035
 #define QMI_WLFW_FW_MEM_READY_IND_V01		0x0037
 #define QMI_WLFW_FW_READY_IND_V01		0x0038
+#define QMI_WLFW_QDSS_TRACE_SAVE_IND_V01	0x0041
 
 #define QMI_WLANFW_MAX_DATA_SIZE_V01		6144
 
@@ -65,6 +66,7 @@ enum ath12k_qmi_event_type {
 	ATH12K_QMI_EVENT_POWER_UP,
 	ATH12K_QMI_EVENT_POWER_DOWN,
 	ATH12K_QMI_EVENT_HOST_CAP,
+	ATH12K_QMI_EVENT_QDSS_TRACE_SAVE,
 	ATH12K_QMI_EVENT_MAX,
 };
 
@@ -283,7 +285,7 @@ struct qmi_wlanfw_phy_cap_resp_msg_v01 {
 	u8 dynamic_ddr_support;
 };
 
-#define QMI_WLANFW_IND_REGISTER_REQ_MSG_V01_MAX_LEN		54
+#define QMI_WLANFW_IND_REGISTER_REQ_MSG_V01_MAX_LEN		58
 #define QMI_WLANFW_IND_REGISTER_REQ_V01				0x0020
 #define QMI_WLANFW_CLIENT_ID					0x4b4e454c
 
@@ -312,6 +314,8 @@ struct qmi_wlanfw_ind_register_req_msg_v01 {
 	u8 xo_cal_enable;
 	u8 cal_done_enable_valid;
 	u8 cal_done_enable;
+	u8 qdss_trace_save_enable_valid;
+	u8 qdss_trace_save_enable;
 };
 
 struct qmi_wlanfw_ind_register_resp_msg_v01 {
@@ -376,6 +380,44 @@ struct qmi_wlanfw_fw_mem_ready_ind_msg_v01 {
 
 struct qmi_wlanfw_fw_ready_ind_msg_v01 {
 	char placeholder;
+};
+
+/* The firmware keeps the file and serves it with QDSS_TRACE_DATA requests */
+#define QMI_WLANFW_QDSS_TRACE_SAVE_SOURCE_FW_V01	1
+
+struct qmi_wlanfw_qdss_trace_save_ind_msg_v01 {
+	u32 source;
+	u32 total_size;
+	u8 mem_seg_valid;
+	u32 mem_seg_len;
+	struct qmi_wlanfw_mem_seg_resp_s_v01 mem_seg[ATH12K_QMI_WLANFW_MAX_NUM_MEM_SEG_V01];
+	u8 file_name_valid;
+	char file_name[QMI_WLANFW_MAX_STR_LEN_V01 + 1];
+};
+
+#define QMI_WLANFW_QDSS_TRACE_DATA_REQ_MSG_V01_MAX_LEN	7
+#define QMI_WLANFW_QDSS_TRACE_DATA_REQ_V01		0x0042
+
+struct qmi_wlanfw_qdss_trace_data_req_msg_v01 {
+	u32 seg_id;
+};
+
+struct qmi_wlanfw_qdss_trace_data_resp_msg_v01 {
+	struct qmi_response_type_v01 resp;
+	u8 total_size_valid;
+	u32 total_size;
+	u8 seg_id_valid;
+	u32 seg_id;
+	u8 data_valid;
+	u32 data_len;
+	u8 data[QMI_WLANFW_MAX_DATA_SIZE_V01];
+	u8 end_valid;
+	u8 end;
+};
+
+struct ath12k_qmi_qdss_trace_save {
+	u32 total_size;
+	char file_name[QMI_WLANFW_MAX_STR_LEN_V01 + 1];
 };
 
 #define QMI_WLANFW_CAP_REQ_MSG_V01_MAX_LEN	0
