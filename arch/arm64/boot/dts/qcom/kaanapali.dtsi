@@ -2554,6 +2554,8 @@
 
 			power-domains = <&gcc GCC_PCIE_0_GDSC>;
 
+			qcom,crm = <&pcie_crm 0>;
+
 			eq-presets-8gts = /bits/ 16 <0x5555 0x5555>;
 
 			operating-points-v2 = <&pcie0_opp_table>;
@@ -2662,6 +2664,18 @@
 			#phy-cells = <0>;
 
 			status = "disabled";
+		};
+
+		pcie_crm: crm@1d01000 {
+			compatible = "qcom,kaanapali-pcie-crm";
+			reg = <0x0 0x01d01000 0x0 0x2000>,
+			      <0x0 0x01d03800 0x0 0x2000>,
+			      <0x0 0x01d07000 0x0 0x3000>,
+			      <0x0 0x0b370000 0x0 0x10000>;
+			reg-names = "drv",
+				    "crmc",
+				    "sm",
+				    "pdc";
 		};
 
 		ufs_mem_phy: phy@1d80000 {
