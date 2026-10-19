@@ -5727,6 +5727,9 @@ struct wmi_wow_add_del_event_cmd {
 	__le32 event_bitmap;
 } __packed;
 
+#define WMI_WOW_FLAG_ENABLE_DRV_PCIE_L1SS_SLEEP	BIT(4)
+#define WMI_WOW_FLAG_SYSTEM_SUSPEND_WOW		BIT(5)
+
 struct wmi_wow_enable_cmd {
 	__le32 tlv_header;
 	__le32 enable;

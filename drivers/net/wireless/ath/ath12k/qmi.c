@@ -9,6 +9,7 @@
 #include "qmi.h"
 #include "core.h"
 #include "debug.h"
+#include "hif.h"
 #include <linux/of.h>
 #include <linux/firmware.h>
 #include <linux/of_address.h>
@@ -2370,6 +2371,8 @@ int ath12k_qmi_host_cap_send(struct ath12k_base *ab)
 	struct qmi_wlanfw_host_cap_req_msg_v01 req = {};
 	struct qmi_wlanfw_host_cap_resp_msg_v01 resp = {};
 	struct qmi_txn txn;
+	u32 wake_data, wake_vector;
+	int wake_count;
 	int ret = 0;
 
 	req.num_clients_valid = 1;
@@ -2392,6 +2395,19 @@ int ath12k_qmi_host_cap_send(struct ath12k_base *ab)
 	if (ab->hw_params->qmi_cnss_feature_bitmap) {
 		req.feature_list_valid = 1;
 		req.feature_list = ab->hw_params->qmi_cnss_feature_bitmap;
+	}
+
+	if (ab->hw_params->wow_d0) {
+		ret = ath12k_hif_get_user_msi_vector(ab, "WAKE", &wake_count,
+						     &wake_data, &wake_vector);
+		if (ret)
+			goto out;
+
+		/* Vector zero is shared by all users in the one-MSI fallback. */
+		if (wake_vector) {
+			req.wake_msi_valid = 1;
+			req.wake_msi = wake_data;
+		}
 	}
 
 	/* BRINGUP: here we are piggybacking a lot of stuff using

@@ -93,6 +93,7 @@ enum ath12k_pci_flags {
 	ATH12K_PCI_FLAG_IS_MSI_64,
 	ATH12K_PCI_ASPM_RESTORE,
 	ATH12K_PCI_FLAG_MULTI_MSI_VECTORS,
+	ATH12K_PCI_FLAG_WOW_SUSPENDED,
 };
 
 struct ath12k_pci_ops {
@@ -130,6 +131,7 @@ struct ath12k_pci {
 	unsigned long flags;
 	u16 link_ctl;
 	unsigned long irq_flags;
+	int wow_irq;
 	const struct ath12k_pci_ops *pci_ops;
 	u32 qmi_instance;
 	u64 dma_mask;

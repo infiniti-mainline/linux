@@ -767,6 +767,7 @@ static const struct ath12k_hw_params ath12k_wifi7_hw_params[] = {
 		.idle_ps = true,
 		.download_calib = false,
 		.supports_suspend = true,
+		.wow_d0 = true,
 		.tcl_ring_retry = false,
 		.reoq_lut_support = false,
 		.supports_shadow_regs = true,

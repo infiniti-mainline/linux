@@ -8,6 +8,7 @@
 #include <linux/interrupt.h>
 #include <linux/msi.h>
 #include <linux/pci.h>
+#include <linux/pm_wakeup.h>
 #include <linux/time.h>
 #include <linux/vmalloc.h>
 
@@ -343,6 +344,13 @@ static void ath12k_pci_free_ext_irq(struct ath12k_base *ab, int num_ext_irq_grp)
 
 static void ath12k_pci_free_irq(struct ath12k_base *ab)
 {
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+
+	if (ab_pci->wow_irq) {
+		free_irq(ab_pci->wow_irq, ab);
+		ab_pci->wow_irq = 0;
+	}
+
 	ath12k_pci_free_ce_irq(ab, ab->hw_params->ce_count);
 	ath12k_pci_free_ext_irq(ab, ATH12K_EXT_IRQ_GRP_NUM_MAX);
 }
@@ -692,6 +700,50 @@ static int ath12k_pci_config_irq(struct ath12k_base *ab)
 		ath12k_pci_free_ce_irq(ab, ab->hw_params->ce_count);
 		return ret;
 	}
+
+	return 0;
+}
+
+static irqreturn_t ath12k_pci_wow_interrupt_handler(int irq, void *arg)
+{
+	struct ath12k_base *ab = arg;
+
+	/* No device access: CESTA may already have gated the controller. */
+	pm_wakeup_dev_event(ab->dev, 0, true);
+
+	return IRQ_HANDLED;
+}
+
+static int ath12k_pci_config_wow_irq(struct ath12k_base *ab)
+{
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+	u32 data, vector;
+	int count, irq, ret;
+
+	if (!ab->hw_params->wow_d0)
+		return 0;
+
+	if (!test_bit(ATH12K_PCI_FLAG_MULTI_MSI_VECTORS, &ab_pci->flags)) {
+		ath12k_warn(ab, "WoW requires a dedicated wake MSI; disabling WoW\n");
+		return 0;
+	}
+
+	ret = ath12k_pci_get_user_msi_assignment(ab, "WAKE", &count, &data,
+						 &vector);
+	if (ret)
+		return ret;
+
+	irq = ath12k_pci_get_msi_irq(ab->dev, vector);
+	if (irq < 0)
+		return irq;
+
+	/* GIC ITS MSIs don't support enable_irq_wake() */
+	ret = request_irq(irq, ath12k_pci_wow_interrupt_handler,
+			  IRQF_NO_SUSPEND | IRQF_NO_AUTOEN, "ath12k_wow", ab);
+	if (ret)
+		return ret;
+
+	ab_pci->wow_irq = irq;
 
 	return 0;
 }
@@ -1649,6 +1701,12 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 		goto err_free_irq;
 	}
 
+	ret = ath12k_pci_config_wow_irq(ab);
+	if (ret) {
+		ath12k_err(ab, "failed to config WoW irq: %d\n", ret);
+		goto err_free_irq;
+	}
+
 	/* Invoke arch_init here so that arch-specific init operations
 	 * can utilize already initialized ab fields, such as HAL SRNGs.
 	 */
@@ -1765,11 +1823,27 @@ static void ath12k_pci_shutdown(struct pci_dev *pdev)
 static __maybe_unused int ath12k_pci_pm_suspend(struct device *dev)
 {
 	struct ath12k_base *ab = dev_get_drvdata(dev);
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+	struct ath12k *ar = ab->pdevs[0].ar;
 	int ret;
 
 	ret = ath12k_core_suspend(ab);
-	if (ret)
+	if (ret) {
 		ath12k_warn(ab, "failed to suspend core: %d\n", ret);
+		return ret;
+	}
+
+	/* mac80211 leaves the hardware running only when WoW is enabled. */
+	if (ab_pci->wow_irq && ar && ar->ah &&
+	    ar->ah->state != ATH12K_HW_STATE_OFF) {
+		/* Saving the state keeps the PCI core from entering D3hot */
+		ret = pci_save_state(ab_pci->pdev);
+		if (ret)
+			return ret;
+
+		enable_irq(ab_pci->wow_irq);
+		set_bit(ATH12K_PCI_FLAG_WOW_SUSPENDED, &ab_pci->flags);
+	}
 
 	return ret;
 }
@@ -1777,7 +1851,11 @@ static __maybe_unused int ath12k_pci_pm_suspend(struct device *dev)
 static __maybe_unused int ath12k_pci_pm_resume(struct device *dev)
 {
 	struct ath12k_base *ab = dev_get_drvdata(dev);
+	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
 	int ret;
+
+	if (test_and_clear_bit(ATH12K_PCI_FLAG_WOW_SUSPENDED, &ab_pci->flags))
+		disable_irq(ab_pci->wow_irq);
 
 	ret = ath12k_core_resume(ab);
 	if (ret)

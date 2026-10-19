@@ -1029,8 +1029,18 @@ EXPORT_SYMBOL(ath12k_wow_op_resume);
 
 int ath12k_wow_init(struct ath12k *ar)
 {
+	u32 data, vector;
+	int count, ret;
+
 	if (!test_bit(WMI_TLV_SERVICE_WOW, ar->wmi->wmi_ab->svc_map))
 		return 0;
+
+	if (ar->ab->hw_params->wow_d0) {
+		ret = ath12k_hif_get_user_msi_vector(ar->ab, "WAKE", &count,
+						     &data, &vector);
+		if (ret || !vector)
+			return 0;
+	}
 
 	ar->wow.wowlan_support = ath12k_wowlan_support;
 

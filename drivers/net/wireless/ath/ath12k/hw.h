@@ -192,6 +192,8 @@ struct ath12k_hw_params {
 	bool idle_ps:1;
 	bool download_calib:1;
 	bool supports_suspend:1;
+	/* The firmware pages in from host memory during WoW, stay in D0 */
+	bool wow_d0:1;
 	bool tcl_ring_retry:1;
 	bool reoq_lut_support:1;
 	bool supports_shadow_regs:1;
