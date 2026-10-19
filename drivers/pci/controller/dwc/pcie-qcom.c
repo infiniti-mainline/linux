@@ -27,6 +27,7 @@
 #include <linux/pci.h>
 #include <linux/pci-ecam.h>
 #include <linux/pci-pwrctrl.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
 #include <linux/platform_device.h>
@@ -35,6 +36,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 #include <linux/slab.h>
+#include <linux/soc/qcom/pcie-crm.h>
 #include <linux/types.h>
 #include <linux/units.h>
 
@@ -54,6 +56,7 @@
 #define PARF_DBI_BASE_ADDR			0x168
 #define PARF_SLV_ADDR_SPACE_SIZE		0x16c
 #define PARF_MHI_CLOCK_RESET_CTRL		0x174
+#define PARF_L1SUB_AHB_CLK_MAX_TIMER		0x180
 #define PARF_AXI_MSTR_WR_ADDR_HALT		0x178
 #define PARF_AXI_MSTR_WR_ADDR_HALT_V2		0x1a8
 #define PARF_Q2A_FLUSH				0x1ac
@@ -74,6 +77,7 @@
 #define PARF_DEVICE_TYPE			0x1000
 #define PARF_BDF_TO_SID_TABLE_N			0x2000
 #define PARF_BDF_TO_SID_CFG			0x2c00
+#define PARF_CESTA_CFG				0x2c48
 
 /*
  * Outbound blocker range registers. The blocked range has a write pair
@@ -175,6 +179,13 @@
 /* PARF_BDF_TO_SID_CFG fields */
 #define BDF_TO_SID_BYPASS			BIT(0)
 
+/* PARF_L1SUB_AHB_CLK_MAX_TIMER register fields */
+#define L1SUB_TIMER_RESET			BIT(31)
+
+/* PARF_CESTA_CFG register fields */
+#define CESTA_CFG_CLKREQ_SEL			BIT(0)
+#define CESTA_CFG_L1SUB_TIMEOUT_EXT_INT_EN	BIT(3)
+
 /* PARF_STATUS fields */
 #define FLUSH_COMPLETED				BIT(8)
 
@@ -207,6 +218,7 @@
 
 #define PERST_DELAY_US				1000
 #define QCOM_PCIE_CLKREQ_SETTLE_US		1000
+#define QCOM_PCIE_CESTA_L1SS_TIMEOUT_US		5000
 #define FLUSH_TIMEOUT_US			100
 
 #define QCOM_PCIE_CRC8_POLYNOMIAL		(BIT(2) | BIT(1) | BIT(0))
@@ -333,6 +345,12 @@ struct qcom_pcie {
 	bool clkreq_armed;
 	bool use_pm_opp;
 	struct mutex reset_lock;
+	struct qcom_pcie_crm *crm;
+	unsigned int crm_level;
+	struct clk *aux_clk;
+	struct notifier_block genpd_nb;
+	bool crm_on;
+	bool cesta_l1ss;
 };
 
 #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
@@ -1482,6 +1500,44 @@ static void qcom_pcie_enable_outbound_blocker(struct qcom_pcie *pcie)
 	readl(pcie->parf + PARF_SYS_CTRL);
 }
 
+/* Let CESTA follow CLKREQ# and the L1 PM substates timeout of the link */
+static void qcom_pcie_cesta_config(struct qcom_pcie *pcie)
+{
+	u32 val;
+
+	val = readl(pcie->parf + PARF_CESTA_CFG);
+	val |= CESTA_CFG_CLKREQ_SEL | CESTA_CFG_L1SUB_TIMEOUT_EXT_INT_EN;
+	writel(val, pcie->parf + PARF_CESTA_CFG);
+}
+
+static void qcom_pcie_crm_power_off(struct qcom_pcie *pcie)
+{
+	qcom_pcie_crm_vote(pcie->crm, QCOM_PCIE_CRM_LEVEL_OFF,
+			   QCOM_PCIE_CRM_LEVEL_OFF);
+	pcie->crm_on = false;
+}
+
+/* With CESTA, the controller is powered by the perf level it votes for */
+static int qcom_pcie_crm_power_on(struct qcom_pcie *pcie)
+{
+	int ret;
+
+	if (!pcie->crm || pcie->crm_on)
+		return 0;
+
+	ret = qcom_pcie_crm_vote(pcie->crm, pcie->crm_level, pcie->crm_level);
+	if (!ret)
+		ret = qcom_pcie_crm_wait_level(pcie->crm, pcie->crm_level);
+	if (ret) {
+		qcom_pcie_crm_power_off(pcie);
+		return ret;
+	}
+
+	pcie->crm_on = true;
+
+	return 0;
+}
+
 static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
 {
 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
@@ -1490,9 +1546,13 @@ static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
 
 	qcom_pcie_perst_assert(pcie);
 
-	ret = pcie->cfg->ops->init(pcie);
+	ret = qcom_pcie_crm_power_on(pcie);
 	if (ret)
 		return ret;
+
+	ret = pcie->cfg->ops->init(pcie);
+	if (ret)
+		goto err_crm_power_off;
 
 	ret = qcom_pcie_phy_power_on(pcie);
 	if (ret)
@@ -1515,6 +1575,9 @@ static int qcom_pcie_host_init(struct dw_pcie_rp *pp)
 		if (ret)
 			goto err_pwrctrl_power_off;
 	}
+
+	if (pcie->crm)
+		qcom_pcie_cesta_config(pcie);
 
 	qcom_pcie_clear_aspm_l0s(pcie->pci);
 	dw_pcie_remove_capability(pcie->pci, PCI_CAP_ID_MSIX);
@@ -1546,6 +1609,8 @@ err_disable_phy:
 	qcom_pcie_phy_power_off(pcie);
 err_deinit:
 	pcie->cfg->ops->deinit(pcie);
+err_crm_power_off:
+	qcom_pcie_crm_power_off(pcie);
 
 	return ret;
 }
@@ -1567,6 +1632,7 @@ static void qcom_pcie_host_deinit(struct dw_pcie_rp *pp)
 
 	qcom_pcie_phy_power_off(pcie);
 	pcie->cfg->ops->deinit(pcie);
+	qcom_pcie_crm_power_off(pcie);
 }
 
 static void qcom_pcie_host_post_init(struct dw_pcie_rp *pp)
@@ -2275,6 +2341,68 @@ static int qcom_pcie_parse_legacy_binding(struct qcom_pcie *pcie)
 	return 0;
 }
 
+/*
+ * CESTA stalls if genpd votes the GDSC on while CESTA waits for it to collapse,
+ * so let CESTA power the controller up first.
+ */
+static int qcom_pcie_genpd_notify(struct notifier_block *nb,
+				  unsigned long action, void *data)
+{
+	struct qcom_pcie *pcie = container_of(nb, struct qcom_pcie, genpd_nb);
+	int ret;
+
+	if (action != GENPD_NOTIFY_PRE_ON)
+		return NOTIFY_DONE;
+
+	ret = qcom_pcie_crm_power_on(pcie);
+	if (ret)
+		dev_err(pcie->pci->dev, "Failed to power up through CESTA: %d\n",
+			ret);
+
+	return NOTIFY_OK;
+}
+
+static void qcom_pcie_remove_genpd_notifier(void *data)
+{
+	dev_pm_genpd_remove_notifier(data);
+}
+
+static int qcom_pcie_get_crm(struct qcom_pcie *pcie)
+{
+	struct device *dev = pcie->pci->dev;
+	int speed, ret;
+
+	pcie->crm = devm_qcom_pcie_crm_get(dev);
+	if (IS_ERR(pcie->crm))
+		return dev_err_probe(dev, PTR_ERR(pcie->crm),
+				     "Failed to get CESTA resource manager\n");
+	if (!pcie->crm)
+		return 0;
+
+	speed = of_pci_get_max_link_speed(dev->of_node);
+	if (speed < 0)
+		return dev_err_probe(dev, speed,
+				     "CESTA requires max-link-speed\n");
+
+	pcie->crm_level = QCOM_PCIE_CRM_LEVEL_GEN(speed);
+
+	pcie->aux_clk = devm_clk_get(dev, "aux");
+	if (IS_ERR(pcie->aux_clk))
+		return dev_err_probe(dev, PTR_ERR(pcie->aux_clk),
+				     "Failed to get aux clock\n");
+
+	pcie->genpd_nb.notifier_call = qcom_pcie_genpd_notify;
+	ret = dev_pm_genpd_add_notifier(dev, &pcie->genpd_nb);
+	if (ret == -ENODEV || ret == -EOPNOTSUPP)
+		return 0;
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "Failed to add PM domain notifier\n");
+
+	return devm_add_action_or_reset(dev, qcom_pcie_remove_genpd_notifier,
+					dev);
+}
+
 static int qcom_pcie_probe(struct platform_device *pdev)
 {
 	struct qcom_pcie_perst *perst, *tmp_perst;
@@ -2406,6 +2534,10 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_pm_runtime_put;
 
+	ret = qcom_pcie_get_crm(pcie);
+	if (ret)
+		goto err_pm_runtime_put;
+
 	pp->ops = &qcom_pcie_dw_ops;
 
 	ret = qcom_pcie_parse_ports(pcie);
@@ -2501,6 +2633,53 @@ err_pm_runtime_put:
 	return ret;
 }
 
+/*
+ * Let CESTA power the controller down while the link idles in L1 PM substates,
+ * and back up on CLKREQ#. Nothing may access the controller until
+ * qcom_pcie_cesta_resume().
+ */
+static int qcom_pcie_cesta_suspend(struct qcom_pcie *pcie)
+{
+	unsigned long aux_mhz = DIV_ROUND_UP(clk_get_rate(pcie->aux_clk), HZ_PER_MHZ);
+	struct device *dev = pcie->pci->dev;
+	int ret;
+
+	writel(L1SUB_TIMER_RESET, pcie->parf + PARF_L1SUB_AHB_CLK_MAX_TIMER);
+	writel(L1SUB_TIMER_RESET | QCOM_PCIE_CESTA_L1SS_TIMEOUT_US * aux_mhz,
+	       pcie->parf + PARF_L1SUB_AHB_CLK_MAX_TIMER);
+
+	ret = qcom_pcie_crm_vote_sleep(pcie->crm, pcie->crm_level);
+	if (ret) {
+		writel(0, pcie->parf + PARF_L1SUB_AHB_CLK_MAX_TIMER);
+		return ret;
+	}
+
+	pcie->crm_on = false;
+	pcie->cesta_l1ss = true;
+
+	/* CESTA votes for the memory path while the link is active */
+	if (pcie->icc_mem)
+		icc_set_bw(pcie->icc_mem, 0, 0);
+	else if (pcie->use_pm_opp)
+		dev_pm_opp_set_opp(dev, NULL);
+
+	return 0;
+}
+
+static int qcom_pcie_cesta_resume(struct qcom_pcie *pcie)
+{
+	int ret;
+
+	ret = qcom_pcie_crm_power_on(pcie);
+	if (ret)
+		return ret;
+
+	writel(0, pcie->parf + PARF_L1SUB_AHB_CLK_MAX_TIMER);
+	pcie->cesta_l1ss = false;
+
+	return 0;
+}
+
 static int qcom_pcie_suspend_noirq(struct device *dev)
 {
 	struct qcom_pcie *pcie;
@@ -2534,7 +2713,14 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 		 * Set minimum bandwidth required to keep data path
 		 * functional during suspend.
 		 */
-		if (pcie->icc_mem) {
+		if (pcie->crm) {
+			ret = qcom_pcie_cesta_suspend(pcie);
+			if (ret) {
+				dev_err(dev, "Failed to hand the link to CESTA: %d\n",
+					ret);
+				return ret;
+			}
+		} else if (pcie->icc_mem) {
 			ret = icc_set_bw(pcie->icc_mem, 0, kBps_to_icc(1));
 			if (ret) {
 				dev_err(dev,
@@ -2581,6 +2767,15 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 
 	/* Devices below are resuming, CLKREQ# no longer signals a wakeup */
 	WRITE_ONCE(pcie->clkreq_armed, false);
+
+	if (pcie->cesta_l1ss) {
+		ret = qcom_pcie_cesta_resume(pcie);
+		if (ret) {
+			dev_err(dev, "Failed to take the link back from CESTA: %d\n",
+				ret);
+			return ret;
+		}
+	}
 
 	if (pcie->pci->suspended) {
 		if (pcie->use_pm_opp) {
