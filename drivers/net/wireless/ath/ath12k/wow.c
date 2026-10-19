@@ -6,6 +6,7 @@
 
 #include <linux/delay.h>
 #include <linux/inetdevice.h>
+#include <linux/random.h>
 #include <net/addrconf.h>
 #include <net/if_inet6.h>
 #include <net/ipv6.h>
@@ -70,7 +71,12 @@ int ath12k_wow_enable(struct ath12k *ar)
 
 		ath12k_warn(ab, "htc suspend not complete, retrying (try %d)\n",
 			    i);
-		msleep(ATH12K_WOW_RETRY_WAIT_MS);
+
+		/* The firmware refuses WoW shortly before a TBTT, so avoid
+		 * retrying in step with the beacon interval.
+		 */
+		msleep(ATH12K_WOW_RETRY_WAIT_MS / 2 +
+		       get_random_u32_below(ATH12K_WOW_RETRY_WAIT_MS));
 	}
 
 	ath12k_warn(ab, "htc suspend not complete, failing after %d tries\n", i);
