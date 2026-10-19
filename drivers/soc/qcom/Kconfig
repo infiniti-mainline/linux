@@ -89,6 +89,17 @@ config QCOM_PD_MAPPER
 	  implementation of the service. It is a simpler alternative to the
 	  userspace daemon.
 
+config QCOM_PCIE_CRM
+	bool "Qualcomm PCIe CESTA Resource Manager"
+	depends on ARCH_QCOM || COMPILE_TEST
+	default PCIE_QCOM
+	help
+	  The PCIe CESTA Resource Manager switches the clocks, power domain
+	  and rails of a PCIe controller in hardware, which keeps the link
+	  usable through system suspend.
+
+	  Say yes here on platforms with a PCIe CESTA, such as Kaanapali.
+
 config QCOM_PMIC_PDCHARGER_ULOG
 	tristate "Qualcomm PMIC PDCharger ULOG driver"
 	depends on RPMSG
