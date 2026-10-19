@@ -955,8 +955,9 @@ void dpm_resume_noirq(pm_message_t state)
 {
 	dpm_noirq_resume_devices(state);
 
-	resume_device_irqs();
+	/* An armed level-triggered wake IRQ would fire over and over. */
 	device_wakeup_disarm_wake_irqs();
+	resume_device_irqs();
 }
 
 static void async_resume_early(void *data, async_cookie_t cookie);
