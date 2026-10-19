@@ -166,6 +166,40 @@ static int msm_pinmux_request(struct pinctrl_dev *pctldev, unsigned offset)
 	return gpiochip_line_is_valid(chip, offset) ? 0 : -EINVAL;
 }
 
+static bool msm_pinmux_is_irq_func(const struct msm_pinctrl *pctrl,
+				   unsigned int function)
+{
+	unsigned int i;
+
+	for (i = 0; i < pctrl->soc->nirq_funcs; i++)
+		if (pctrl->soc->irq_funcs[i] == function)
+			return true;
+
+	return false;
+}
+
+/* Whether the pin is muxed to a function that can be used as an interrupt */
+static bool msm_pinmux_in_irq_func(struct msm_pinctrl *pctrl,
+				   unsigned int group)
+{
+	const struct msm_pingroup *g = &pctrl->soc->groups[group];
+	unsigned long flags;
+	unsigned int i;
+	u32 val;
+
+	if (!pctrl->soc->nirq_funcs)
+		return false;
+
+	raw_spin_lock_irqsave(&pctrl->lock, flags);
+	val = msm_readl_ctl(pctrl, g);
+	raw_spin_unlock_irqrestore(&pctrl->lock, flags);
+
+	i = (val >> g->mux_bit) & GENMASK(order_base_2(g->nfuncs) - 1, 0);
+
+	return i < g->nfuncs && i != pctrl->soc->gpio_func &&
+	       msm_pinmux_is_irq_func(pctrl, g->funcs[i]);
+}
+
 static int msm_pinmux_set_mux(struct pinctrl_dev *pctldev,
 			      unsigned function,
 			      unsigned group)
@@ -202,7 +236,7 @@ static int msm_pinmux_set_mux(struct pinctrl_dev *pctldev,
 	 * that disable_irq() refcounts and interrupts are disabled as long as
 	 * at least one disable_irq() has been called.
 	 */
-	if (d && i != gpio_func &&
+	if (d && i != gpio_func && !msm_pinmux_is_irq_func(pctrl, function) &&
 	    !test_and_set_bit(d->hwirq, pctrl->disabled_for_mux))
 		disable_irq_nosync(irq);
 
@@ -1227,10 +1261,13 @@ static int msm_gpio_irq_reqres(struct irq_data *d)
 	if (!try_module_get(gc->owner))
 		return -ENODEV;
 
-	ret = msm_pinmux_request_gpio(pctrl->pctrl, NULL, d->hwirq);
-	if (ret)
-		goto out;
-	msm_gpio_direction_input(gc, d->hwirq);
+	/* Leave pins in a function that can be used as an interrupt alone */
+	if (!msm_pinmux_in_irq_func(pctrl, d->hwirq)) {
+		ret = msm_pinmux_request_gpio(pctrl->pctrl, NULL, d->hwirq);
+		if (ret)
+			goto out;
+		msm_gpio_direction_input(gc, d->hwirq);
+	}
 
 	if (gpiochip_lock_as_irq(gc, d->hwirq)) {
 		dev_err(gc->parent,

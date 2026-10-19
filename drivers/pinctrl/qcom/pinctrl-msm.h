@@ -133,6 +133,11 @@ struct msm_gpio_wakeirq_map {
  * @wakeirq_dual_edge_errata: If true then GPIOs using the wakeirq_map need
  *                            to be aware that their parent can't handle dual
  *                            edge interrupts.
+ * @irq_funcs:      Functions whose pins can also be used as interrupts, e.g.
+ *                  PCIe CLKREQ# as a wakeup source. Requesting the interrupt
+ *                  of a pin muxed to one of them keeps the mux, and muxing a
+ *                  pin to one of them does not mask its interrupt.
+ * @nirq_funcs:     The number of entries in @irq_funcs.
  * @gpio_func: Which function number is GPIO (usually 0).
  * @egpio_func: If non-zero then this SoC supports eGPIO. Even though in
  *              hardware this is a mux 1-level above the TLMM, we'll treat
@@ -157,6 +162,8 @@ struct msm_pinctrl_soc_data {
 	const struct msm_gpio_wakeirq_map *wakeirq_map;
 	unsigned int nwakeirq_map;
 	bool wakeirq_dual_edge_errata;
+	const unsigned int *irq_funcs;
+	unsigned int nirq_funcs;
 	unsigned int gpio_func;
 	unsigned int egpio_func;
 };
