@@ -17,6 +17,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/irq.h>
 #include <linux/kernel.h>
 #include <linux/limits.h>
 #include <linux/init.h>
@@ -205,6 +206,7 @@
 						PCIE_CAP_SLOT_POWER_LIMIT_SCALE)
 
 #define PERST_DELAY_US				1000
+#define QCOM_PCIE_CLKREQ_SETTLE_US		1000
 #define FLUSH_TIMEOUT_US			100
 
 #define QCOM_PCIE_CRC8_POLYNOMIAL		(BIT(2) | BIT(1) | BIT(0))
@@ -326,6 +328,9 @@ struct qcom_pcie {
 	struct list_head ports;
 	struct gpio_desc *reset;
 	int global_irq;
+	int clkreq_irq;
+	bool clkreq_wake;
+	bool clkreq_armed;
 	bool use_pm_opp;
 	struct mutex reset_lock;
 };
@@ -2008,6 +2013,17 @@ static irqreturn_t qcom_pcie_global_irq_thread(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static irqreturn_t qcom_pcie_clkreq_irq(int irq, void *data)
+{
+	struct qcom_pcie *pcie = data;
+
+	/* Enabled only while the system suspends: abort it or wake it up */
+	if (READ_ONCE(pcie->clkreq_armed))
+		pm_wakeup_hard_event(pcie->pci->dev);
+
+	return IRQ_HANDLED;
+}
+
 static void qcom_pci_free_msi(void *ptr)
 {
 	struct dw_pcie_rp *pp = (struct dw_pcie_rp *)ptr;
@@ -2444,6 +2460,24 @@ static int qcom_pcie_probe(struct platform_device *pdev)
 		pcie->global_irq = irq;
 	}
 
+	irq = platform_get_irq_byname_optional(pdev, "clkreq");
+	if (irq > 0) {
+		/* CLKREQ# toggles all the time at runtime, don't latch it */
+		irq_set_status_flags(irq, IRQ_DISABLE_UNLAZY);
+		ret = devm_request_irq(dev, irq, qcom_pcie_clkreq_irq,
+				       IRQF_NO_AUTOEN, "qcom_pcie_clkreq", pcie);
+		if (ret) {
+			dev_err_probe(dev, ret, "Failed to request CLKREQ# IRQ\n");
+			goto err_host_deinit;
+		}
+
+		ret = devm_device_init_wakeup(dev);
+		if (ret)
+			goto err_host_deinit;
+
+		pcie->clkreq_irq = irq;
+	}
+
 	qcom_pcie_icc_opp_update(pcie);
 
 	if (pcie->mhi)
@@ -2544,6 +2578,9 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 	pcie = dev_get_drvdata(dev);
 	if (!pcie)
 		return 0;
+
+	/* Devices below are resuming, CLKREQ# no longer signals a wakeup */
+	WRITE_ONCE(pcie->clkreq_armed, false);
 
 	if (pcie->pci->suspended) {
 		if (pcie->use_pm_opp) {
@@ -2647,7 +2684,89 @@ DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x0302, qcom_fixup_class);
 DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1000, qcom_fixup_class);
 DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1001, qcom_fixup_class);
 
+static int qcom_pcie_find_wake_dev(struct pci_dev *pdev, void *data)
+{
+	struct pci_dev **wake_dev = data;
+
+	if (pdev->current_state == PCI_D3hot && pdev->no_d3cold &&
+	    device_may_wakeup(&pdev->dev)) {
+		*wake_dev = pdev;
+		return 1;
+	}
+
+	return 0;
+}
+
+static bool qcom_pcie_pme_pending(struct pci_dev *pdev)
+{
+	struct pci_dev *root_port = pcie_find_root_port(pdev);
+	u32 val;
+
+	if (!root_port)
+		return false;
+
+	pcie_capability_read_dword(root_port, PCI_EXP_RTSTA, &val);
+
+	return val & PCI_EXP_RTSTA_PME;
+}
+
+/*
+ * A device that keeps the link up through suspend asserts CLKREQ# before it
+ * sends a PME. Arm that edge as a wakeup once such devices are in D3hot, so
+ * that config accesses to them do not abort the suspend.
+ */
+static int qcom_pcie_suspend_late(struct device *dev)
+{
+	struct qcom_pcie *pcie = dev_get_drvdata(dev);
+	struct pci_dev *wake_dev = NULL;
+	int ret;
+
+	if (!pcie || !pcie->clkreq_irq || !device_may_wakeup(dev))
+		return 0;
+
+	pci_walk_bus(pcie->pci->pp.bridge->bus, qcom_pcie_find_wake_dev,
+		     &wake_dev);
+	if (!wake_dev)
+		return 0;
+
+	ret = enable_irq_wake(pcie->clkreq_irq);
+	if (ret) {
+		dev_warn(dev, "Failed to enable CLKREQ# wakeup: %d\n", ret);
+		return 0;
+	}
+
+	enable_irq(pcie->clkreq_irq);
+	pcie->clkreq_wake = true;
+
+	/* The PDC delivers an edge latched while disabled, let it pass */
+	fsleep(QCOM_PCIE_CLKREQ_SETTLE_US);
+	synchronize_irq(pcie->clkreq_irq);
+	WRITE_ONCE(pcie->clkreq_armed, true);
+
+	/* The Root Port latches a PME sent before the interrupt was armed */
+	if (qcom_pcie_pme_pending(wake_dev))
+		pm_wakeup_hard_event(dev);
+
+	return 0;
+}
+
+static int qcom_pcie_resume_early(struct device *dev)
+{
+	struct qcom_pcie *pcie = dev_get_drvdata(dev);
+
+	if (!pcie || !pcie->clkreq_wake)
+		return 0;
+
+	WRITE_ONCE(pcie->clkreq_armed, false);
+	disable_irq(pcie->clkreq_irq);
+	disable_irq_wake(pcie->clkreq_irq);
+	pcie->clkreq_wake = false;
+
+	return 0;
+}
+
 static const struct dev_pm_ops qcom_pcie_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(qcom_pcie_suspend_late, qcom_pcie_resume_early)
 	NOIRQ_SYSTEM_SLEEP_PM_OPS(qcom_pcie_suspend_noirq, qcom_pcie_resume_noirq)
 };
 
