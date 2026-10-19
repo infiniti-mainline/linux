@@ -1753,6 +1753,10 @@ static const struct msm_gpio_wakeirq_map kaanapali_pdc_map[] = {
 	{ 209, 175 }, { 213, 87 }, { 216, 176 },
 };
 
+static const unsigned int kaanapali_irq_funcs[] = {
+	msm_mux_pcie0_clk_req_n,
+};
+
 static const struct msm_pinctrl_soc_data kaanapali_tlmm = {
 	.pins = kaanapali_pins,
 	.npins = ARRAY_SIZE(kaanapali_pins),
@@ -1763,6 +1767,8 @@ static const struct msm_pinctrl_soc_data kaanapali_tlmm = {
 	.ngpios = 218,
 	.wakeirq_map = kaanapali_pdc_map,
 	.nwakeirq_map = ARRAY_SIZE(kaanapali_pdc_map),
+	.irq_funcs = kaanapali_irq_funcs,
+	.nirq_funcs = ARRAY_SIZE(kaanapali_irq_funcs),
 	.egpio_func = 11,
 };
 
