@@ -21,11 +21,11 @@ properties:
 
   interrupts:
     minItems: 1
-    maxItems: 9
+    maxItems: 10
 
   interrupt-names:
     minItems: 1
-    maxItems: 9
+    maxItems: 10
 
   iommu-map:
     minItems: 1

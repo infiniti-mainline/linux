@@ -60,7 +60,7 @@ properties:
 
   interrupts:
     minItems: 8
-    maxItems: 9
+    maxItems: 10
 
   interrupt-names:
     minItems: 8
@@ -74,6 +74,10 @@ properties:
       - const: msi6
       - const: msi7
       - const: global
+      - description:
+          CLKREQ# assertion, which wakes the system when the link stays up
+          during system suspend.
+        const: clkreq
 
   resets:
     minItems: 1
