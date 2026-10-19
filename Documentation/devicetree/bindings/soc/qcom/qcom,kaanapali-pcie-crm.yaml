@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/qcom,kaanapali-pcie-crm.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm PCIe CESTA Resource Manager
+
+maintainers:
+  - Victor Fuentes <victor@vlinkz.dev>
+
+description:
+  The PCIe CESTA (Client State Aggregation) block switches the clocks, power
+  domain and rails of the PCIe controllers in hardware, following CLKREQ# and
+  the L1 PM substates of the link.
+
+properties:
+  compatible:
+    const: qcom,kaanapali-pcie-crm
+
+  reg:
+    items:
+      - description: Hardware DRV registers
+      - description: Status registers
+      - description: State manager registers
+      - description: PCIe PDC registers
+
+  reg-names:
+    items:
+      - const: drv
+      - const: crmc
+      - const: sm
+      - const: pdc
+
+required:
+  - compatible
+  - reg
+  - reg-names
+
+additionalProperties: false
+
+examples:
+  - |
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        crm@1d01000 {
+            compatible = "qcom,kaanapali-pcie-crm";
+            reg = <0x0 0x01d01000 0x0 0x2000>,
+                  <0x0 0x01d03800 0x0 0x2000>,
+                  <0x0 0x01d07000 0x0 0x3000>,
+                  <0x0 0x0b370000 0x0 0x10000>;
+            reg-names = "drv",
+                        "crmc",
+                        "sm",
+                        "pdc";
+        };
+    };
