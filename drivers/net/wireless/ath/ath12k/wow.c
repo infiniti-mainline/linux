@@ -963,13 +963,15 @@ int ath12k_wow_op_resume(struct ieee80211_hw *hw)
 	lockdep_assert_wiphy(hw->wiphy);
 
 	ret = ath12k_hif_resume(ar->ab);
-	if (ret) {
+	if (ret)
 		ath12k_warn(ar->ab, "failed to resume hif: %d\n", ret);
-		goto exit;
-	}
 
+	/* Suspend disabled these, and recovering the firmware expects them on */
 	ath12k_hif_ce_irq_enable(ar->ab);
 	ath12k_hif_irq_enable(ar->ab);
+
+	if (ret)
+		goto exit;
 
 	ret = ath12k_wow_wakeup(ar);
 	if (ret) {
@@ -1008,8 +1010,10 @@ exit:
 	if (ret) {
 		switch (ah->state) {
 		case ATH12K_HW_STATE_ON:
-			ah->state = ATH12K_HW_STATE_RESTARTING;
-			ret = 1;
+			/* mac80211 can't restart hardware that doesn't respond */
+			if (!test_bit(ATH12K_FLAG_RECOVERY, &ar->ab->dev_flags))
+				ath12k_core_recover(ar->ab);
+			ret = 0;
 			break;
 		case ATH12K_HW_STATE_OFF:
 		case ATH12K_HW_STATE_RESTARTING:

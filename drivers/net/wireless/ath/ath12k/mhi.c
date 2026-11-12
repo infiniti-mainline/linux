@@ -155,11 +155,7 @@ static void ath12k_mhi_op_status_cb(struct mhi_controller *mhi_cntrl,
 			break;
 		}
 
-		if (!(test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags))) {
-			set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
-			set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags);
-			queue_work(ab->workqueue_aux, &ab->reset_work);
-		}
+		ath12k_core_recover(ab);
 		break;
 	default:
 		break;
@@ -523,9 +519,15 @@ void ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
 	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);
 }
 
-void ath12k_mhi_resume(struct ath12k_pci *ab_pci)
+int ath12k_mhi_resume(struct ath12k_pci *ab_pci)
 {
-	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_RESUME);
+	bool suspended = test_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state);
+	int ret;
+
+	ret = ath12k_mhi_set_state(ab_pci, ATH12K_MHI_RESUME);
+
+	/* MHI stays in M0 when suspending it failed, which is not fatal */
+	return suspended ? ret : 0;
 }
 
 void ath12k_mhi_coredump(struct mhi_controller *mhi_ctrl, bool in_panic)
