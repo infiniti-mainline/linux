@@ -9567,8 +9567,8 @@ static int ath12k_wmi_wow_wakeup_host_parse(struct ath12k_base *ab,
 	case WMI_TAG_WOW_EVENT_INFO:
 		param = ptr;
 		arg->wake_reason = le32_to_cpu(param->wake_reason);
-		ath12k_dbg(ab, ATH12K_DBG_WMI, "wow wakeup host reason %d %s\n",
-			   arg->wake_reason, wow_reason(arg->wake_reason));
+		ath12k_info(ab, "wow wakeup host reason %d %s\n",
+			    arg->wake_reason, wow_reason(arg->wake_reason));
 		break;
 
 	case WMI_TAG_ARRAY_BYTE:
