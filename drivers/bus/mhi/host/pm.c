@@ -982,6 +982,11 @@ static int __mhi_pm_resume(struct mhi_controller *mhi_cntrl, bool force)
 	    mhi_get_mhi_state(mhi_cntrl) != MHI_STATE_M3) {
 		dev_warn(dev, "Resuming from non M3 state (%s)\n",
 			 mhi_state_str(mhi_get_mhi_state(mhi_cntrl)));
+
+		/* The interrupt of a device that crashed in M3 was ignored */
+		if (mhi_check_sys_err(mhi_cntrl, true))
+			return -EIO;
+
 		if (!force)
 			return -EINVAL;
 	}

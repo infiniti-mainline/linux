@@ -484,18 +484,21 @@ irqreturn_t mhi_irq_handler(int irq_number, void *dev)
 	return IRQ_HANDLED;
 }
 
-irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *priv)
+/*
+ * Handle a system error reported by the device. A resuming host can read the
+ * registers although it is still in M3.
+ */
+bool mhi_check_sys_err(struct mhi_controller *mhi_cntrl, bool resuming)
 {
-	struct mhi_controller *mhi_cntrl = priv;
 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
 	enum mhi_state state;
 	enum mhi_pm_state pm_state = 0;
 	enum mhi_ee_type ee;
 
 	write_lock_irq(&mhi_cntrl->pm_lock);
-	if (!MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
+	if (!resuming && !MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
 		write_unlock_irq(&mhi_cntrl->pm_lock);
-		goto exit_intvec;
+		return false;
 	}
 
 	state = mhi_get_mhi_state(mhi_cntrl);
@@ -510,7 +513,7 @@ irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *priv)
 	write_unlock_irq(&mhi_cntrl->pm_lock);
 
 	if (pm_state != MHI_PM_SYS_ERR_DETECT)
-		goto exit_intvec;
+		return false;
 
 	switch (ee) {
 	case MHI_EE_RDDM:
@@ -536,7 +539,12 @@ irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *priv)
 		break;
 	}
 
-exit_intvec:
+	return true;
+}
+
+irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *priv)
+{
+	mhi_check_sys_err(priv, false);
 
 	return IRQ_HANDLED;
 }
