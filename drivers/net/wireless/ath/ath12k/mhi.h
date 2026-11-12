@@ -17,6 +17,11 @@
 #define MHICTRL					0x38
 #define MHICTRL_RESET_MASK			0x2
 
+#define BHI_ERRCODE				0x30
+#define BHI_ERRDBG1				0x34
+#define BHI_ERRDBG2				0x38
+#define BHI_ERRDBG3				0x3c
+
 enum ath12k_mhi_state {
 	ATH12K_MHI_INIT,
 	ATH12K_MHI_DEINIT,

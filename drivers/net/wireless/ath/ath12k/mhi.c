@@ -527,7 +527,23 @@ int ath12k_mhi_resume(struct ath12k_pci *ab_pci)
 	ret = ath12k_mhi_set_state(ab_pci, ATH12K_MHI_RESUME);
 
 	/* MHI stays in M0 when suspending it failed, which is not fatal */
-	return suspended ? ret : 0;
+	if (!suspended)
+		return 0;
+
+	if (ret) {
+		struct mhi_controller *mhi_ctrl = ab_pci->mhi_ctrl;
+
+		ath12k_warn(ab_pci->ab,
+			    "MHI state %d ee %d errcode 0x%x errdbg 0x%x 0x%x 0x%x\n",
+			    mhi_get_mhi_state(mhi_ctrl),
+			    mhi_get_exec_env(mhi_ctrl),
+			    readl(mhi_ctrl->bhi + BHI_ERRCODE),
+			    readl(mhi_ctrl->bhi + BHI_ERRDBG1),
+			    readl(mhi_ctrl->bhi + BHI_ERRDBG2),
+			    readl(mhi_ctrl->bhi + BHI_ERRDBG3));
+	}
+
+	return ret;
 }
 
 void ath12k_mhi_coredump(struct mhi_controller *mhi_ctrl, bool in_panic)
