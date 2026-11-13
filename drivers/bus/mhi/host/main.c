@@ -168,6 +168,12 @@ enum mhi_state mhi_get_mhi_state(struct mhi_controller *mhi_cntrl)
 }
 EXPORT_SYMBOL_GPL(mhi_get_mhi_state);
 
+bool mhi_is_suspended(struct mhi_controller *mhi_cntrl)
+{
+	return mhi_cntrl->pm_state == MHI_PM_M3;
+}
+EXPORT_SYMBOL_GPL(mhi_is_suspended);
+
 void mhi_soc_reset(struct mhi_controller *mhi_cntrl)
 {
 	int __maybe_unused ret;

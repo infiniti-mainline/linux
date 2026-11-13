@@ -720,6 +720,13 @@ enum mhi_ee_type mhi_get_exec_env(struct mhi_controller *mhi_cntrl);
 enum mhi_state mhi_get_mhi_state(struct mhi_controller *mhi_cntrl);
 
 /**
+ * mhi_is_suspended - Check whether the host has suspended MHI, whatever the
+ *                    M-state of the device
+ * @mhi_cntrl: MHI controller
+ */
+bool mhi_is_suspended(struct mhi_controller *mhi_cntrl);
+
+/**
  * mhi_soc_reset - Trigger a device reset. This can be used as a last resort
  *		   to reset and recover a device.
  * @mhi_cntrl: MHI controller
