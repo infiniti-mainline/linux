@@ -1388,6 +1388,10 @@ static int msm_dp_ctrl_set_vx_px(struct msm_dp_ctrl_private *ctrl,
 	return 0;
 }
 
+/*
+ * Link training returns -ENOLINK when a DPCD access fails: the sink is gone,
+ * and each further access would take up to 8 s to time out.
+ */
 static int msm_dp_ctrl_update_phy_vx_px(struct msm_dp_ctrl_private *ctrl,
 					enum drm_dp_phy dp_phy)
 {
@@ -1438,13 +1442,11 @@ static int msm_dp_ctrl_update_phy_vx_px(struct msm_dp_ctrl_private *ctrl,
 		reg = DP_TRAINING_LANE0_SET_PHY_REPEATER(dp_phy);
 
 	ret = drm_dp_dpcd_write(ctrl->aux, reg, buf, lane_cnt);
-	if (ret == lane_cnt)
-		ret = 0;
 
-	return ret;
+	return ret == lane_cnt ? 0 : -ENOLINK;
 }
 
-static bool msm_dp_ctrl_train_pattern_set(struct msm_dp_ctrl_private *ctrl,
+static int msm_dp_ctrl_train_pattern_set(struct msm_dp_ctrl_private *ctrl,
 		u8 pattern, enum drm_dp_phy dp_phy)
 {
 	u8 buf;
@@ -1464,7 +1466,8 @@ static bool msm_dp_ctrl_train_pattern_set(struct msm_dp_ctrl_private *ctrl,
 		reg = DP_TRAINING_PATTERN_SET_PHY_REPEATER(dp_phy);
 
 	ret = drm_dp_dpcd_writeb(ctrl->aux, reg, buf);
-	return ret == 1;
+
+	return ret == 1 ? 0 : -ENOLINK;
 }
 
 static int msm_dp_ctrl_set_pattern_state_bit(struct msm_dp_ctrl_private *ctrl,
@@ -1510,8 +1513,10 @@ static int msm_dp_ctrl_link_train_1(struct msm_dp_ctrl_private *ctrl,
 	ret = msm_dp_ctrl_set_pattern_state_bit(ctrl, 1);
 	if (ret)
 		return ret;
-	msm_dp_ctrl_train_pattern_set(ctrl, DP_TRAINING_PATTERN_1 |
+	ret = msm_dp_ctrl_train_pattern_set(ctrl, DP_TRAINING_PATTERN_1 |
 		DP_LINK_SCRAMBLING_DISABLE, dp_phy);
+	if (ret)
+		return ret;
 
 	msm_dp_link_reset_phy_params_vx_px(ctrl->link);
 	ret = msm_dp_ctrl_update_phy_vx_px(ctrl, dp_phy);
@@ -1525,7 +1530,7 @@ static int msm_dp_ctrl_link_train_1(struct msm_dp_ctrl_private *ctrl,
 
 		ret = drm_dp_dpcd_read_phy_link_status(ctrl->aux, dp_phy, link_status);
 		if (ret)
-			return ret;
+			return -ENOLINK;
 
 		if (drm_dp_clock_recovery_ok(link_status,
 			ctrl->link->link_params.num_lanes)) {
@@ -1603,17 +1608,22 @@ static int msm_dp_ctrl_link_lane_down_shift(struct msm_dp_ctrl_private *ctrl,
 	return 0;
 }
 
-static void msm_dp_ctrl_clear_training_pattern(struct msm_dp_ctrl_private *ctrl,
-					       struct msm_dp_panel *panel,
-					       enum drm_dp_phy dp_phy)
+static int msm_dp_ctrl_clear_training_pattern(struct msm_dp_ctrl_private *ctrl,
+					      struct msm_dp_panel *panel,
+					      enum drm_dp_phy dp_phy)
 {
 	int delay_us;
+	int ret;
 
-	msm_dp_ctrl_train_pattern_set(ctrl, DP_TRAINING_PATTERN_DISABLE, dp_phy);
+	ret = msm_dp_ctrl_train_pattern_set(ctrl, DP_TRAINING_PATTERN_DISABLE, dp_phy);
+	if (ret)
+		return ret;
 
 	delay_us = drm_dp_read_channel_eq_delay(ctrl->aux,
 						panel->dpcd, dp_phy, false);
 	fsleep(delay_us);
+
+	return 0;
 }
 
 static int msm_dp_ctrl_link_train_2(struct msm_dp_ctrl_private *ctrl,
@@ -1649,14 +1659,16 @@ static int msm_dp_ctrl_link_train_2(struct msm_dp_ctrl_private *ctrl,
 	if (ret)
 		return ret;
 
-	msm_dp_ctrl_train_pattern_set(ctrl, pattern, dp_phy);
+	ret = msm_dp_ctrl_train_pattern_set(ctrl, pattern, dp_phy);
+	if (ret)
+		return ret;
 
 	for (tries = 0; tries <= maximum_retries; tries++) {
 		fsleep(delay_us);
 
 		ret = drm_dp_dpcd_read_phy_link_status(ctrl->aux, dp_phy, link_status);
 		if (ret)
-			return ret;
+			return -ENOLINK;
 
 		if (drm_dp_channel_eq_ok(link_status,
 			ctrl->link->link_params.num_lanes)) {
@@ -1714,7 +1726,10 @@ static int msm_dp_ctrl_link_train(struct msm_dp_ctrl_private *ctrl,
 	link_info.rate = ctrl->link->link_params.rate;
 	link_info.capabilities = DP_LINK_CAP_ENHANCED_FRAMING;
 
-	msm_dp_aux_link_configure(ctrl->aux, &link_info);
+	if (msm_dp_aux_link_configure(ctrl->aux, &link_info) < 0) {
+		ret = -ENOLINK;
+		goto end;
+	}
 
 	if (drm_dp_max_downspread(dpcd))
 		encoding[0] |= DP_SPREAD_AMP_0_5;
@@ -1732,7 +1747,8 @@ static int msm_dp_ctrl_link_train(struct msm_dp_ctrl_private *ctrl,
 		enum drm_dp_phy dp_phy = DP_PHY_LTTPR(i);
 
 		ret = msm_dp_ctrl_link_train_1_2(ctrl, panel, training_step, dp_phy);
-		msm_dp_ctrl_clear_training_pattern(ctrl, panel, dp_phy);
+		if (ret != -ENOLINK)
+			msm_dp_ctrl_clear_training_pattern(ctrl, panel, dp_phy);
 
 		if (ret)
 			break;
@@ -2370,7 +2386,7 @@ static bool msm_dp_ctrl_clock_recovery_any_ok(
 	return drm_dp_clock_recovery_ok(link_status, reduced_cnt);
 }
 
-static bool msm_dp_ctrl_channel_eq_ok(struct msm_dp_ctrl_private *ctrl)
+static int msm_dp_ctrl_channel_eq_ok(struct msm_dp_ctrl_private *ctrl)
 {
 	u8 link_status[DP_LINK_STATUS_SIZE];
 	int num_lanes = ctrl->link->link_params.num_lanes;
@@ -2378,7 +2394,7 @@ static bool msm_dp_ctrl_channel_eq_ok(struct msm_dp_ctrl_private *ctrl)
 
 	ret = drm_dp_dpcd_read_link_status(ctrl->aux, link_status);
 	if (ret)
-		return false;
+		return -ENOLINK;
 
 	return drm_dp_channel_eq_ok(link_status, num_lanes);
 }
@@ -2432,12 +2448,18 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
 		if (rc == 0) {
 			/* training completed successfully */
 			break;
+		} else if (rc == -ENOLINK) {
+			/* other link parameters do not bring the sink back */
+			break;
 		} else if (training_step == DP_TRAINING_1) {
 			/* link train_1 failed */
 			if (!msm_dp_aux_is_link_connected(ctrl->aux))
 				break;
 
-			drm_dp_dpcd_read_link_status(ctrl->aux, link_status);
+			if (drm_dp_dpcd_read_link_status(ctrl->aux, link_status)) {
+				rc = -ENOLINK;
+				break;
+			}
 
 			rc = msm_dp_ctrl_link_rate_down_shift(ctrl);
 			if (rc < 0) { /* already in RBR = 1.6G */
@@ -2462,7 +2484,10 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
 			if (!msm_dp_aux_is_link_connected(ctrl->aux))
 				break;
 
-			drm_dp_dpcd_read_link_status(ctrl->aux, link_status);
+			if (drm_dp_dpcd_read_link_status(ctrl->aux, link_status)) {
+				rc = -ENOLINK;
+				break;
+			}
 
 			if (!drm_dp_clock_recovery_ok(link_status,
 					ctrl->link->link_params.num_lanes))
@@ -2476,7 +2501,9 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
 			}
 
 			/* stop link training before start re training  */
-			msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
+			rc = msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
+			if (rc)
+				break;
 		}
 
 		rc = msm_dp_ctrl_reinitialize_mainlink(ctrl, panel);
@@ -2503,7 +2530,8 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
 		 * link training failed
 		 * end txing train pattern here
 		 */
-		msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
+		if (rc != -ENOLINK)
+			msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
 
 		msm_dp_ctrl_deinitialize_mainlink(ctrl, panel);
 		rc = -ECONNRESET;
@@ -2614,13 +2642,14 @@ int msm_dp_ctrl_prepare_stream_on(struct msm_dp_ctrl *msm_dp_ctrl,
 		}
 	}
 
-	if (!msm_dp_ctrl_channel_eq_ok(ctrl))
-		msm_dp_ctrl_link_retrain(ctrl, panel);
+	ret = msm_dp_ctrl_channel_eq_ok(ctrl);
+	if (!ret)
+		ret = msm_dp_ctrl_link_retrain(ctrl, panel);
+	if (ret == -ENOLINK)
+		return ret;
 
 	/* stop txing train pattern to end link training */
-	msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
-
-	return ret;
+	return msm_dp_ctrl_clear_training_pattern(ctrl, panel, DP_PHY_DPRX);
 }
 
 int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *panel)
