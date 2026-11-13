@@ -514,22 +514,37 @@ void ath12k_mhi_stop(struct ath12k_pci *ab_pci, bool is_suspend)
 	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
 }
 
-void ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
+int ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
 {
-	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_SUSPEND);
+	struct mhi_controller *mhi_ctrl = ab_pci->mhi_ctrl;
+	int ret, tries = 10;
+
+	ret = ath12k_mhi_check_state_bit(ab_pci, ATH12K_MHI_SUSPEND);
+	if (ret)
+		return ret;
+
+	/* MHI is busy while a register access or a QMI message holds it awake */
+	while ((ret = mhi_pm_suspend(mhi_ctrl)) == -EBUSY && --tries)
+		msleep(20);
+
+	if (ret) {
+		ath12k_warn(ab_pci->ab,
+			    "failed to suspend MHI: %d, dev_wake %d pending_pkts %d\n",
+			    ret, atomic_read(&mhi_ctrl->dev_wake),
+			    atomic_read(&mhi_ctrl->pending_pkts));
+		return ret;
+	}
+
+	ath12k_mhi_set_state_bit(ab_pci, ATH12K_MHI_SUSPEND);
+
+	return 0;
 }
 
 int ath12k_mhi_resume(struct ath12k_pci *ab_pci)
 {
-	bool suspended = test_bit(ATH12K_MHI_SUSPEND, &ab_pci->mhi_state);
 	int ret;
 
 	ret = ath12k_mhi_set_state(ab_pci, ATH12K_MHI_RESUME);
-
-	/* MHI stays in M0 when suspending it failed, which is not fatal */
-	if (!suspended)
-		return 0;
-
 	if (ret) {
 		struct mhi_controller *mhi_ctrl = ab_pci->mhi_ctrl;
 

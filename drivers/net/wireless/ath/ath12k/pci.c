@@ -1181,9 +1181,7 @@ int ath12k_pci_hif_suspend(struct ath12k_base *ab)
 {
 	struct ath12k_pci *ar_pci = ath12k_pci_priv(ab);
 
-	ath12k_mhi_suspend(ar_pci);
-
-	return 0;
+	return ath12k_mhi_suspend(ar_pci);
 }
 
 int ath12k_pci_hif_resume(struct ath12k_base *ab)

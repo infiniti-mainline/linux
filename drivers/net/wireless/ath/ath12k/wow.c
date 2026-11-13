@@ -927,6 +927,8 @@ int ath12k_wow_op_suspend(struct ieee80211_hw *hw,
 	ret = ath12k_hif_suspend(ar->ab);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to suspend hif: %d\n", ret);
+		ath12k_hif_ce_irq_enable(ar->ab);
+		ath12k_hif_irq_enable(ar->ab);
 		goto wakeup;
 	}
 
