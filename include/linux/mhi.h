@@ -346,9 +346,11 @@ struct mhi_controller_config {
  * @timeout_ms: Timeout in ms for state transitions
  * @ready_timeout_ms: Timeout in ms for waiting device to be ready (optional)
  * @pm_state: MHI power management state
+ * @saved_pm_state: MHI power management state before a fast suspend
  * @db_access: DB access states
  * @ee: MHI device execution environment
  * @dev_state: MHI device state
+ * @saved_dev_state: MHI device state before a fast suspend
  * @dev_wake: Device wakeup count
  * @pending_pkts: Pending packets for the controller
  * @M0: Counter to track number of device MHI state changes
@@ -427,9 +429,11 @@ struct mhi_controller {
 	u32 timeout_ms;
 	u32 ready_timeout_ms;
 	u32 pm_state;
+	u32 saved_pm_state;
 	u32 db_access;
 	enum mhi_ee_type ee;
 	enum mhi_state dev_state;
+	enum mhi_state saved_dev_state;
 	atomic_t dev_wake;
 	atomic_t pending_pkts;
 	u32 M0, M2, M3;
@@ -679,6 +683,21 @@ int mhi_pm_suspend(struct mhi_controller *mhi_cntrl);
  * @mhi_cntrl: MHI controller
  */
 int mhi_pm_resume(struct mhi_controller *mhi_cntrl);
+
+/**
+ * mhi_pm_fast_suspend - Suspend MHI on the host only. The device is not moved
+ *                       to M3 and may still access host memory.
+ * @mhi_cntrl: MHI controller
+ * @m2_timeout_ms: How long to wait for the device to enter M2 first
+ */
+int mhi_pm_fast_suspend(struct mhi_controller *mhi_cntrl,
+			unsigned int m2_timeout_ms);
+
+/**
+ * mhi_pm_fast_resume - Resume MHI from mhi_pm_fast_suspend()
+ * @mhi_cntrl: MHI controller
+ */
+int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl);
 
 /**
  * mhi_pm_resume_force - Force resume MHI from suspended state
