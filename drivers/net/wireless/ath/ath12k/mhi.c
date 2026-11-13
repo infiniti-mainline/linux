@@ -14,6 +14,7 @@
 #include "pci.h"
 
 #define MHI_TIMEOUT_DEFAULT_MS	90000
+#define ATH12K_MHI_M2_TIMEOUT_MS	50
 #define OTP_INVALID_BOARD_ID	0xFFFF
 #define OTP_VALID_DUALMAC_BOARD_ID_MASK		0x1000
 #define MHI_CB_INVALID	0xff
@@ -451,11 +452,11 @@ static int ath12k_mhi_set_state(struct ath12k_pci *ab_pci,
 		mhi_power_down(ab_pci->mhi_ctrl, false);
 		ret = 0;
 		break;
-	case ATH12K_MHI_SUSPEND:
-		ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
-		break;
 	case ATH12K_MHI_RESUME:
-		ret = mhi_pm_resume(ab_pci->mhi_ctrl);
+		if (ab->hw_params->wow_d0)
+			ret = mhi_pm_fast_resume(ab_pci->mhi_ctrl);
+		else
+			ret = mhi_pm_resume(ab_pci->mhi_ctrl);
 		break;
 	case ATH12K_MHI_TRIGGER_RDDM:
 		ret = mhi_force_rddm_mode(ab_pci->mhi_ctrl);
@@ -514,6 +515,16 @@ void ath12k_mhi_stop(struct ath12k_pci *ab_pci, bool is_suspend)
 	ath12k_mhi_set_state(ab_pci, ATH12K_MHI_DEINIT);
 }
 
+static int ath12k_mhi_pm_suspend(struct ath12k_pci *ab_pci)
+{
+	/* The firmware can't page in from host memory in M3 */
+	if (ab_pci->ab->hw_params->wow_d0)
+		return mhi_pm_fast_suspend(ab_pci->mhi_ctrl,
+					   ATH12K_MHI_M2_TIMEOUT_MS);
+
+	return mhi_pm_suspend(ab_pci->mhi_ctrl);
+}
+
 int ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
 {
 	struct mhi_controller *mhi_ctrl = ab_pci->mhi_ctrl;
@@ -524,7 +535,7 @@ int ath12k_mhi_suspend(struct ath12k_pci *ab_pci)
 		return ret;
 
 	/* MHI is busy while a register access or a QMI message holds it awake */
-	while ((ret = mhi_pm_suspend(mhi_ctrl)) == -EBUSY && --tries)
+	while ((ret = ath12k_mhi_pm_suspend(ab_pci)) == -EBUSY && --tries)
 		msleep(20);
 
 	if (ret) {
