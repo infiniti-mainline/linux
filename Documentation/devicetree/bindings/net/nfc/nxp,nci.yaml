@@ -21,6 +21,10 @@ properties:
               - nxp,pn557
           - const: nxp,nxp-nci-i2c
 
+  clocks:
+    maxItems: 1
+    description: System clock, if the controller doesn't use a crystal
+
   enable-gpios:
     description: Output GPIO pin used for enabling/disabling the controller
 
