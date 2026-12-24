@@ -1371,6 +1371,7 @@
 		reg = <0x28>;
 
 		interrupts-extended = <&tlmm 75 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&rpmhcc RPMH_RF_CLK3>;
 		enable-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
 
 		pinctrl-0 = <&nfc_default>;
