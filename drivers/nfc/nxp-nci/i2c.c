@@ -13,6 +13,7 @@
  */
 
 #include <linux/acpi.h>
+#include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
@@ -36,6 +37,8 @@ struct nxp_nci_i2c_phy {
 
 	struct gpio_desc *gpiod_en;
 	struct gpio_desc *gpiod_fw;
+	struct clk *clk;
+	bool clk_on;
 
 	int hard_fault; /*
 			 * < 0 if hardware error occurred (e.g. i2c err)
@@ -47,13 +50,26 @@ static int nxp_nci_i2c_set_mode(void *phy_id,
 				    enum nxp_nci_mode mode)
 {
 	struct nxp_nci_i2c_phy *phy = (struct nxp_nci_i2c_phy *) phy_id;
+	int r;
+
+	if (mode != NXP_NCI_MODE_COLD && !phy->clk_on) {
+		r = clk_prepare_enable(phy->clk);
+		if (r)
+			return r;
+		phy->clk_on = true;
+	}
 
 	gpiod_set_value_cansleep(phy->gpiod_fw, (mode == NXP_NCI_MODE_FW) ? 1 : 0);
 	gpiod_set_value_cansleep(phy->gpiod_en, (mode != NXP_NCI_MODE_COLD) ? 1 : 0);
 	usleep_range(10000, 15000);
 
-	if (mode == NXP_NCI_MODE_COLD)
+	if (mode == NXP_NCI_MODE_COLD) {
 		phy->hard_fault = 0;
+		if (phy->clk_on) {
+			clk_disable_unprepare(phy->clk);
+			phy->clk_on = false;
+		}
+	}
 
 	return 0;
 }
@@ -307,6 +323,11 @@ static int nxp_nci_i2c_probe(struct i2c_client *client)
 		return PTR_ERR(phy->gpiod_fw);
 	}
 
+	phy->clk = devm_clk_get_optional(dev, NULL);
+	if (IS_ERR(phy->clk))
+		return dev_err_probe(dev, PTR_ERR(phy->clk),
+				     "Failed to get clock\n");
+
 	r = nxp_nci_probe(phy, &client->dev, &i2c_phy_ops,
 			  NXP_NCI_I2C_MAX_PAYLOAD, &phy->ndev);
 	if (r < 0)
@@ -349,6 +370,26 @@ static void nxp_nci_i2c_remove(struct i2c_client *client)
 	free_irq(client->irq, phy);
 }
 
+static int nxp_nci_i2c_suspend(struct device *dev)
+{
+	struct nxp_nci_i2c_phy *phy = dev_get_drvdata(dev);
+
+	if (phy->clk_on)
+		clk_disable_unprepare(phy->clk);
+
+	return 0;
+}
+
+static int nxp_nci_i2c_resume(struct device *dev)
+{
+	struct nxp_nci_i2c_phy *phy = dev_get_drvdata(dev);
+
+	return phy->clk_on ? clk_prepare_enable(phy->clk) : 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(nxp_nci_i2c_pm_ops, nxp_nci_i2c_suspend,
+				nxp_nci_i2c_resume);
+
 static const struct i2c_device_id nxp_nci_i2c_id_table[] = {
 	{ .name = "nxp-nci_i2c" },
 	{ }
@@ -376,6 +417,7 @@ static struct i2c_driver nxp_nci_i2c_driver = {
 		   .name = NXP_NCI_I2C_DRIVER_NAME,
 		   .acpi_match_table = ACPI_PTR(acpi_id),
 		   .of_match_table = of_nxp_nci_i2c_match,
+		   .pm = pm_sleep_ptr(&nxp_nci_i2c_pm_ops),
 		  },
 	.probe = nxp_nci_i2c_probe,
 	.id_table = nxp_nci_i2c_id_table,
